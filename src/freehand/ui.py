@@ -1786,10 +1786,11 @@ class Interactive:
     def handle(self, text: str) -> str | None:
         if self._claude_paste is not None:
             stripped0 = text.strip()
-            if "code=" in stripped0 and "state=" in stripped0:
-                # the browser's redirect, pasted back: it ends the pending Claude sign-in, not a message to the model
+            if "code=" in stripped0 or re.fullmatch(r"[A-Za-z0-9_-]{8,}", stripped0):
+                # the sign-in code (or the address the browser landed on): it ends the pending Claude sign-in,
+                # not a message to the model
                 self._claude_paste.feed(stripped0)
-                self.say("Sign-in address received; finishing up…", "dim")
+                self.say("Sign-in code received; finishing up…", "dim")
                 return None
             if stripped0.lower() == "cancel":
                 self._claude_paste.cancelled = True
@@ -2754,7 +2755,6 @@ class Interactive:
         """The sign-in runs in the background while the input stays live: the browser's redirect cannot reach a
         container, so the person pastes the redirected address (or types `cancel`) into the prompt."""
         store = auth.Store()
-        hint = cli.remote_sign_in(claude_auth.DEFAULT_PORT)
         paste = claude_auth._Paste(use_stdin=False)
         self._claude_paste = paste
 
@@ -2766,11 +2766,8 @@ class Interactive:
                 if self.prompt is not None:
                     tui.copy_to_clipboard(url, self.prompt.app.output)
                     self.say("The link is on the clipboard too.", "dim")
-            if hint:
-                self.say(hint, "warn")
-            self.say(f"Sign in there. When the browser shows a connection error, copy the address it tried to open "
-                     f"(localhost:{claude_auth.DEFAULT_PORT}/oauth/callback?code=...) and paste it here — or type "
-                     "`cancel`.", "dim")
+            self.say("Sign in there; the page shows a code afterwards. Paste that code (or the full address from "
+                     "the address bar) here — or type `cancel`.", "dim")
 
         def finish() -> None:
             try:

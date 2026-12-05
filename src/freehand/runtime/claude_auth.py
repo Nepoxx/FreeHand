@@ -1,9 +1,15 @@
 """Sign in with Claude: the OAuth flow Claude Code uses for a Claude Pro/Max subscription.
 
-Claude Code's public client ID, a PKCE authorization-code grant and a loopback callback. The access token
-(`sk-ant-oat...`) is a Bearer token for the `api.anthropic.com` Messages endpoint and draws on the user's
-Claude subscription; the request must carry Claude Code's identity (user-agent, x-app, betas and the billing
-header, in providers.py) for Anthropic to classify it as Claude Code usage.
+Claude Code's public client, a PKCE authorization-code grant, and the "manual" redirect
+(https://platform.claude.com/oauth/code/callback): after signing in, the browser lands on a real
+page that shows a code, which the person copies and pastes back. That is the flow for machines a
+browser cannot reach (containers, SSH) and works everywhere. The token exchange is a JSON POST to
+platform.claude.com/v1/oauth/token, as Claude Code sends it.
+
+The access token (`sk-ant-oat...`) is a Bearer token for the `api.anthropic.com` Messages endpoint
+and draws on the user's Claude subscription; the request must carry Claude Code's identity
+(user-agent, x-app, betas and the billing header, in providers.py) for Anthropic to classify it as
+Claude Code usage.
 
 Credentials live in $FREEHAND_HOME/auth.json (default ~/.freehand), under the subject `anthropic:<email>`,
 written atomically with mode 0600. Tokens are never logged or printed. Standard library only, Python 3.9+.
@@ -20,8 +26,6 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import Any, Callable
 
 try:                                   # imported as freehand.runtime.claude_auth
@@ -30,17 +34,11 @@ except ImportError:                    # run as a script (container mode)
     import auth as _auth  # noqa: E402
 
 CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"     # Claude Code's public OAuth client
-AUTH_BASE = "https://console.anthropic.com"
-# The authorize page moved to platform.claude.com (console.anthropic.com now 404s it); the token endpoint
-# stayed on the console's API.
 AUTHORIZE_URL = "https://platform.claude.com/oauth/authorize"
-TOKEN_URL = AUTH_BASE + "/v1/oauth/token"
+TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
+MANUAL_REDIRECT_URL = "https://platform.claude.com/oauth/code/callback"
 API_BASE = "https://api.anthropic.com"
 SCOPE = "user:inference user:profile"
-CALLBACK_PATH = "/oauth/callback"
-# The redirect URI is registered with Claude Code's OAuth client, so the port is fixed (the one Claude Code
-# itself uses) and the host is localhost: a different address fails with "not supported by client".
-DEFAULT_PORT = 8427
 USAGE_URL = "https://claude.ai/settings/usage"
 REFRESH_MARGIN_S = 300           # refresh this close to expiry so no request starts with a token about to lapse
 # Refresh errors after which the token set is unusable: clear it and sign in again.
@@ -56,70 +54,17 @@ def b64url(data: bytes) -> str:
     return _auth.b64url(data)
 
 
-# ----------------------------------------------------------------------------------------------------------------- #
-class _Callback:
-    """Loopback listener for the browser redirect. It is started before the browser opens."""
-
-    def __init__(self, state: str, port: int) -> None:
-        self.state = state
-        self.result: dict[str, str] = {}
-        self.done = threading.Event()
-        cb = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def log_message(self, *a: Any) -> None:
-                pass
-
-            def _page(self, status: int, text: str) -> None:
-                body = (f"<!doctype html><meta charset=utf-8><title>Freehand</title>"
-                        f"<body style='font-family:system-ui;padding:3em'><p>{text}</p></body>").encode()
-                self.send_response(status)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-
-            def do_GET(self) -> None:
-                url = urllib.parse.urlsplit(self.path)
-                if url.path != CALLBACK_PATH:
-                    self._page(404, "Not found.")
-                    return
-                q = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
-                if q.get("state") != cb.state:              # validate state before anything else
-                    self._page(400, "This sign-in link does not match the pending Freehand sign-in.")
-                    return
-                if q.get("error"):
-                    self._page(400, "Claude was not connected. You can close this window.")
-                elif not q.get("code"):
-                    self._page(400, "The callback did not contain an authorization code.")
-                    q = {"error": "missing_code"}
-                else:
-                    self._page(200, "Signed in. You can close this window and return to the terminal.")
-                cb.result = q
-                cb.done.set()
-
-        try:
-            self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-        except OSError as exc:
-            raise _auth.AuthError(f"port {port} is in use on this machine; the sign-in needs it (it is the one "
-                                  f"registered with Claude's OAuth client)") from exc
-        self.server.daemon_threads = True
-        self.port = self.server.server_address[1]
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
-
-    @property
-    def redirect_uri(self) -> str:
-        return f"http://localhost:{self.port}{CALLBACK_PATH}"   # exactly as registered with the client
-
-    def close(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
+def _post_json(url: str, body: dict[str, str], timeout: float = 60) -> dict[str, Any]:
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read())
 
 
 class _Paste:
-    """The browser's redirect, pasted in: on a machine the browser cannot reach (a container, an SSH session)
-    the redirect lands on a dead localhost and the address bar shows the full URL; pasting it here ends the
-    sign-in the same way the loopback callback would."""
+    """The sign-in code, pasted in: the browser's redirect page shows it (or the address bar shows the full
+    callback URL). A UI that keeps its own input active creates one with use_stdin=False and feeds it; a
+    terminal reads stdin itself."""
 
     def __init__(self, use_stdin: bool | None = None) -> None:
         self.text: str | None = None
@@ -137,20 +82,22 @@ class _Paste:
             self.text = line.strip()
 
     def feed(self, text: str) -> None:
-        """A redirect typed or pasted somewhere else (the in-session UI) ends the sign-in the same way."""
+        """A code or URL typed or pasted somewhere else (the in-session UI) ends the sign-in the same way."""
         if self.text is None:
             self.text = text
 
     def take(self) -> dict[str, str] | None:
-        """The pasted redirect's query, or None. A paste without a code is an error, not a miss."""
+        """The pasted code as {"code": ...} (with state/error when a full URL was pasted), or None."""
         if not self.text:
             return None
         text = self.text
         self.text = None
         if text.startswith("http"):
             query = urllib.parse.urlsplit(text).query
+        elif text.startswith("?"):
+            query = text[1:]
         else:
-            query = text.lstrip("?")
+            return {"code": text}
         return {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
 
 
@@ -168,55 +115,50 @@ def _me(token: str, timeout: float = 30) -> dict[str, Any]:
 def login(store: _auth.Store, *, new_account: bool = False,
           open_browser: Callable[[str], Any] | None = None, notify: Callable[[str], Any] = print,
           timeout: float = 600, paste: "_Paste | None" = None) -> tuple[dict[str, Any], bool]:
-    """Run the browser sign-in. Returns (account record, first_sign_in). *paste* is the sign-in's paste handle
-    (a UI that keeps its own input active creates one and feeds a pasted redirect into it). The callback port is
-    fixed (DEFAULT_PORT): it is part of the redirect URI registered with the client."""
-    existing = None if new_account else store.active_anthropic()
+    """Run the sign-in. Returns (account record, first_sign_in). *paste* is the sign-in's paste handle (a UI
+    that keeps its own input active creates one and feeds the pasted code into it)."""
     verifier = b64url(secrets.token_bytes(32))
     state = secrets.token_urlsafe(32)
-    cb = _Callback(state, DEFAULT_PORT)
     paste = paste if paste is not None else _Paste()
+    params = {"code": "true", "client_id": CLIENT_ID, "response_type": "code",
+              "redirect_uri": MANUAL_REDIRECT_URL, "scope": SCOPE,
+              "code_challenge": b64url(hashlib.sha256(verifier.encode()).digest()),
+              "code_challenge_method": "S256", "state": state}
+    url = f"{AUTHORIZE_URL}?{urllib.parse.urlencode(params)}"
+    notify(f"Continue with Claude in your browser. If it does not open, visit:\n{url}")
+    if open_browser is None:
+        import webbrowser
+        open_browser = webbrowser.open
+    open_browser(url)
+    notify("After you sign in, the page shows a code. Copy it — or the full address from the browser's address "
+           "bar — and paste it here (or type `cancel`).")
+    deadline = time.time() + timeout
+    while True:
+        if paste.cancelled:
+            raise _auth.AuthError("sign-in cancelled")
+        if time.time() > deadline:
+            raise _auth.AuthError("timed out waiting for the sign-in code")
+        if paste.text:
+            q = paste.take()
+            break
+        time.sleep(0.2)
+    if q is None:
+        raise _auth.AuthError("nothing usable was pasted")
+    if q.get("state") is not None and q["state"] != state:
+        raise _auth.AuthError("the pasted address does not match the pending Freehand sign-in; paste the full "
+                              "address the browser landed on")
+    if q.get("error"):
+        raise _auth.AuthError(f"Claude sign-in was not completed ({q['error']})")
+    code = q.get("code")
+    if not code:
+        raise _auth.AuthError("no code in what was pasted; copy the code the page shows (or the full address)")
     try:
-        params = {"client_id": CLIENT_ID, "response_type": "code", "redirect_uri": cb.redirect_uri,
-                  "scope": SCOPE, "state": state,
-                  "code_challenge": b64url(hashlib.sha256(verifier.encode()).digest()),
-                  "code_challenge_method": "S256"}
-        url = f"{AUTHORIZE_URL}?{urllib.parse.urlencode(params)}"
-        notify(f"Continue with Claude in your browser. If it does not open, visit:\n{url}")
-        if open_browser is None:
-            import webbrowser
-            open_browser = webbrowser.open
-        open_browser(url)
-        if paste.active:
-            notify("If your browser cannot reach this machine (a container), it will show a connection error; "
-                   "copy that full address from the browser's address bar and paste it here.")
-        deadline = time.time() + timeout
-        while not cb.done.is_set():
-            if paste.cancelled:
-                raise _auth.AuthError("sign-in cancelled")
-            if time.time() > deadline:
-                raise _auth.AuthError("timed out waiting for the browser sign-in")
-            if paste.text:
-                q = paste.take()
-                if q is None:
-                    continue
-                if q.get("state") != state:
-                    raise _auth.AuthError("the pasted address does not match the pending Freehand sign-in")
-                cb.result = q
-                cb.done.set()
-            time.sleep(0.2)
-        result = cb.result
-    finally:
-        cb.close()
-    if result.get("error"):
-        raise _auth.AuthError(f"Claude sign-in was not completed ({result['error']})")
-    try:
-        token = _auth.post_form(TOKEN_URL, {
-            "grant_type": "authorization_code", "client_id": CLIENT_ID, "code": result["code"],
-            "code_verifier": verifier, "redirect_uri": cb.redirect_uri})
+        token = _post_json(TOKEN_URL, {"grant_type": "authorization_code", "code": code,
+                                       "redirect_uri": MANUAL_REDIRECT_URL, "client_id": CLIENT_ID,
+                                       "code_verifier": verifier, "state": state})
     except urllib.error.HTTPError as exc:
-        code = _auth.error_code(exc.read().decode("utf-8", "replace"))
-        raise _auth.AuthError(f"code exchange failed (HTTP {exc.code}, {code or 'no error code'}); "
+        code_ = _auth.error_code(exc.read().decode("utf-8", "replace"))
+        raise _auth.AuthError(f"code exchange failed (HTTP {exc.code}, {code_ or 'no error code'}); "
                               "run `freehand login claude` again") from None
     if not token.get("access_token") or not token.get("refresh_token"):
         raise _auth.AuthError("the token response was incomplete; run `freehand login claude` again")
@@ -240,9 +182,8 @@ def login(store: _auth.Store, *, new_account: bool = False,
 
 def refresh_account(acct: dict[str, Any], timeout: float = 60) -> None:
     """Replace the account's token set with a fresh one (the refresh token rotates)."""
-    token = _auth.post_form(TOKEN_URL, {
-        "grant_type": "refresh_token", "client_id": CLIENT_ID, "refresh_token": acct["refresh_token"]},
-        timeout=timeout)
+    token = _post_json(TOKEN_URL, {"grant_type": "refresh_token", "client_id": CLIENT_ID,
+                                   "refresh_token": acct["refresh_token"]}, timeout=timeout)
     if not token.get("access_token"):
         raise _auth.AuthError("the token response is missing access_token")
     acct.update(access_token=token["access_token"],
