@@ -2796,7 +2796,7 @@ class Interactive:
         """The sign-in runs in the background while the input stays live: the browser's redirect cannot reach a
         container, so the person pastes the redirected address (or types `cancel`) into the prompt."""
         store = auth.Store()
-        hint = cli.remote_sign_in()
+        hint = cli.remote_sign_in(claude_auth.DEFAULT_PORT)
         paste = claude_auth._Paste(use_stdin=False)
         self._claude_paste = paste
 
@@ -2810,8 +2810,9 @@ class Interactive:
                     self.say("The link is on the clipboard too.", "dim")
             if hint:
                 self.say(hint, "warn")
-            self.say("Sign in there. When the browser shows a connection error, copy the address it tried to open "
-                     "(localhost:1456/oauth/callback?code=...) and paste it here — or type `cancel`.", "dim")
+            self.say(f"Sign in there. When the browser shows a connection error, copy the address it tried to open "
+                     f"(localhost:{claude_auth.DEFAULT_PORT}/oauth/callback?code=...) and paste it here — or type "
+                     "`cancel`.", "dim")
 
         def finish() -> None:
             try:

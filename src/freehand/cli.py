@@ -266,11 +266,11 @@ def login_copilot(args: argparse.Namespace) -> int:
 
 def login_claude(args: argparse.Namespace) -> int:
     store = auth.Store()
-    hint = remote_sign_in(args.port)
+    hint = remote_sign_in(claude_auth.DEFAULT_PORT)
     if hint:
         print(hint, file=sys.stderr)
     try:
-        acct, first = claude_auth.login(store, new_account=args.new_account, port=args.port,
+        acct, first = claude_auth.login(store, new_account=args.new_account,
                                         open_browser=(lambda url: None) if args.no_browser or hint else None)
     except auth.AuthError as exc:
         print(f"Sign-in failed: {exc}", file=sys.stderr)
