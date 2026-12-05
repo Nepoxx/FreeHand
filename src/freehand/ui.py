@@ -2752,8 +2752,8 @@ class Interactive:
             self.say(problem, "dim")
 
     def login_claude(self) -> None:
-        """The sign-in runs in the background while the input stays live: the browser's redirect cannot reach a
-        container, so the person pastes the redirected address (or types `cancel`) into the prompt."""
+        """The sign-in runs in the background while the input stays live: after signing in, the browser shows a
+        code, which the person pastes here (or types `cancel`)."""
         store = auth.Store()
         paste = claude_auth._Paste(use_stdin=False)
         self._claude_paste = paste
@@ -2771,10 +2771,10 @@ class Interactive:
 
         def finish() -> None:
             try:
-                acct, first = claude_auth.login(store, notify=notify,
-                                                open_browser=(lambda url: None) if hint else None,
-                                                paste=paste)
+                acct, first = claude_auth.login(store, notify=notify, open_browser=None, paste=paste)
             except auth.AuthError as exc:
+                self.say(f"Sign-in failed: {exc}", "err")
+            except Exception as exc:  # noqa: BLE001  (a dead thread would look like "nothing happened")
                 self.say(f"Sign-in failed: {exc}", "err")
             else:
                 self.say(f"Signed in with Claude as {acct.get('email') or acct['subject']}.", "ok")
