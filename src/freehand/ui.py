@@ -42,8 +42,8 @@ from rich.text import Text
 
 from freehand import (__version__, attachments, brand, cli, connections, export, hooks, inputs, meter, session,
                       style, tui, usercommands)
-from freehand.runtime import auth, osutil, providers
-from freehand.runtime.agent import Agent, Cancelled, SessionBusy, image_part, plan_signs
+from freehand.runtime import auth, claude_auth, osutil, providers
+from freehand.runtime.agent import Agent, Cancelled, SessionBusy, claude_signs, image_part, plan_signs
 from freehand.snapshots import SnapshotConflict, SnapshotError, Snapshots
 from freehand.terminal_theme import TerminalTheme
 
@@ -279,6 +279,8 @@ def plan_text(agent: Agent) -> str:
     kind = agent.meta.get("auth") or ""
     if kind == "chatgpt" or (not kind and plan_signs(agent.cfg)):
         return f"Using ChatGPT plan · Manage usage: {auth.USAGE_URL}"
+    if kind == "claude" or (not kind and claude_signs(agent.cfg)):
+        return f"Using Claude subscription · Manage usage: {claude_auth.USAGE_URL}"
     if key_text(env):
         return f"Using {key_text(env)}{via}"
     if kind == "api_key":
@@ -2396,16 +2398,20 @@ class Interactive:
         acct = store.active()
         found = []
         chatgpt = self.agent.meta.get("auth") == "chatgpt" or plan_signs(self.agent.cfg)
+        claude = self.agent.meta.get("auth") == "claude" or claude_signs(self.agent.cfg)
         env = str(self.agent.cfg.get("api_key_env") or "")
         if acct and acct.get("refresh_token"):
             found.append(f"ChatGPT sign-in ({acct.get('email') or acct.get('subject')})"
                          + ("" if acct.get("plan_usage") else ", plan usage not enabled") + (" (in use)" * chatgpt))
+        ca = store.active_anthropic()
+        if ca and ca.get("refresh_token"):
+            found.append(f"Claude subscription ({ca.get('email') or ca.get('subject')})" + (" (in use)" * claude))
         from freehand.runtime import copilot
         if copilot.ready():
             found.append("GitHub Copilot (official runtime)")
         saved = store.api_keys()
         for name in sorted({v[2] for v in cli.KEY_SERVICES.values()} | set(saved)):
-            used = " (in use)" if name == env and not chatgpt else ""
+            used = " (in use)" if name == env and not chatgpt and not claude else ""
             if os.environ.get(name):
                 found.append(f"{name} in the environment{used}")
             elif name in saved:

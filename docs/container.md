@@ -50,6 +50,17 @@ docker run --rm -it -v "$PWD":/work -v freehand-home:/freehand-home -e OPENAI_AP
 
 Use `-e ANTHROPIC_API_KEY` and `--provider anthropic` for Claude, or the variable your gateway uses.
 
+**With a Claude subscription:** `freehand login claude` signs in through the browser with Claude Code's OAuth
+flow. In a container the browser cannot reach the loopback callback, so when it shows a connection error at
+`http://localhost:1456/oauth/callback?code=...`, copy that full address from the browser's address bar and paste
+it into the terminal where the login is running. (Publishing the port works too.) The sign-in is stored in
+`auth.json` like the others, so the host-machine variant below works for it as well:
+
+```bash
+FREEHAND_HOME=~/.freehand-container freehand login claude
+docker run --rm -it -v "$PWD":/work -v ~/.freehand-container:/freehand-home freehand --provider anthropic
+```
+
 **With ChatGPT:** the sign-in returns to a port on 127.0.0.1, which the browser on your machine cannot reach inside a
 container. Sign in on your machine into a Freehand home kept only for the container, and mount that:
 

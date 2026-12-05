@@ -218,6 +218,16 @@ class Store:
         acct = self.active()
         return bool(acct and acct.get("refresh_token") and acct.get("plan_usage"))
 
+    def active_anthropic(self) -> dict[str, Any] | None:
+        """The active Claude subscription sign-in (`freehand login claude`), kept under its own pointer so a
+        ChatGPT and a Claude sign-in can coexist."""
+        data = self.load()
+        return data["accounts"].get(data.get("active_anthropic")) if data.get("active_anthropic") else None
+
+    def has_claude_login(self) -> bool:
+        acct = self.active_anthropic()
+        return bool(acct and acct.get("refresh_token"))
+
     def api_keys(self) -> dict[str, str]:
         """API keys saved with `freehand login <provider>`, each under the name of the environment variable it
         stands in for (OPENAI_API_KEY, ANTHROPIC_API_KEY, ...)."""
