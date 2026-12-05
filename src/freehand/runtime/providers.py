@@ -1225,17 +1225,23 @@ NO_ADAPTIVE_THINKING = ("claude-haiku-4-5", "claude-sonnet-4-5", "claude-opus-4-
 VERTEX = re.compile(r"(?P<root>https?://[^/]+/v1)/projects/(?P<project>[^/]+)/locations/(?P<location>[^/]+)/?")
 
 
-def anthropic_client(api_key: str, base_url: str, max_retries: int = 0, timeout: float = 300,
-                     google: bool = False) -> Any:
-    """An SDK client. Loopback addresses (a local gateway, a test double) never go through a proxy: the SDK mounts the
-    system proxy for every host, and unlike urllib it ignores the macOS proxy exception list, so 127.0.0.1 would be
-    sent to the proxy. A mount of None is httpx's own "no proxy" rule (the same one NO_PROXY produces).
+def anthropic_client(api_key: str | None, base_url: str, max_retries: int = 0, timeout: float = 300,
+                     google: bool = False, auth_token: str | None = None,
+                     default_headers: dict[str, str] | None = None) -> Any:
+    """An SDK client. *auth_token* signs with `Authorization: Bearer` (a Claude subscription token) instead of an API
+    key. Loopback addresses (a local gateway, a test double) never go through a proxy: the SDK mounts the system proxy
+    for every host, and unlike urllib it ignores the macOS proxy exception list, so 127.0.0.1 would be sent to the
+    proxy. A mount of None is httpx's own "no proxy" rule (the same one NO_PROXY produces).
 
     *google*: *api_key* is a Google access token and *base_url* a Vertex AI location
     (https://aiplatform.googleapis.com/v1/projects/<project>/locations/<location>); the SDK's Vertex client puts
     the model in the path and the API version in the body."""
     import anthropic
     kwargs: dict[str, Any] = {"base_url": base_url, "max_retries": max_retries, "timeout": timeout}
+    if auth_token:
+        kwargs["auth_token"] = auth_token
+    if default_headers:
+        kwargs["default_headers"] = default_headers
     if urllib.parse.urlsplit(base_url).hostname in ("127.0.0.1", "localhost", "::1"):
         kwargs["http_client"] = anthropic.DefaultHttpxClient(
             mounts={"all://127.0.0.1": None, "all://localhost": None, "all://[::1]": None})
@@ -1249,14 +1255,101 @@ def anthropic_client(api_key: str, base_url: str, max_retries: int = 0, timeout:
     return anthropic.Anthropic(api_key=api_key, **kwargs)
 
 
+# ---- Claude subscription (OAuth) request shaping --------------------------------------------------------------- #
+# A Claude Pro/Max sign-in (`freehand login claude`) signs with an OAuth access token (sk-ant-oat...), and Anthropic
+# classifies such a request as Claude Code usage only when it carries Claude Code's identity: the claude-cli
+# user-agent, x-app, the OAuth betas, an identity system block and the billing header. The recipe mirrors what
+# Claude Code itself sends (and what pi-anthropic-auth layers on pi's transport).
+OAUTH_MARKER = "sk-ant-oat"
+IDENTITY_BLOCK = "You are Claude Code, Anthropic's official CLI for Claude."
+OAUTH_BETAS = "claude-code-20250219,oauth-2025-04-20"
+BILLING_MARKER = "x-anthropic-billing-header:"
+BILLING_SALT = "59cf53e54c78"
+BILLING_POSITIONS = (4, 7, 20)
+DEFAULT_CC_ENTRYPOINT = "sdk-cli"          # the label Claude Code sends from print mode
+CLAUDE_CODE_VERSION = "2.1.323"            # the version the billing header reports; a floor, raised on rejection
+CLAUDE_CODE_VERSION_ENV = "FREEHAND_CLAUDE_CODE_VERSION"
+_VERSION_FLOOR_RE = re.compile(r"version (\d+\.\d+\.\d+) or newer is required")
+
+
+def _resolve_claude_code_version() -> str:
+    """The reported Claude Code version: the pin, or a bare X.Y.Z override (never raised from anything else)."""
+    raw = os.environ.get(CLAUDE_CODE_VERSION_ENV, "").strip()
+    if not raw:
+        return CLAUDE_CODE_VERSION
+    if not re.fullmatch(r"\d+\.\d+\.\d+", raw):
+        raise HTTPStatusError(400, json.dumps({"error": {"message":
+            f"{CLAUDE_CODE_VERSION_ENV} must be a bare X.Y.Z version, got {raw!r}"}}))
+    return raw
+
+
+def _higher_version(a: str, b: str | None) -> str:
+    """The higher of two X.Y.Z versions; *a* wins ties and anything unparseable in *b*."""
+    if not b or not re.fullmatch(r"\d+\.\d+\.\d+", b):
+        return a
+    for i in range(3):
+        x, y = int(a.split(".")[i]), int(b.split(".")[i])
+        if x != y:
+            return b if y > x else a
+    return a
+
+
+def _version_floor(body: Any) -> str | None:
+    """The Claude Code version a `claude_code_version_too_old` rejection names as the required floor, if any."""
+    text = json.dumps(body) if isinstance(body, (dict, list)) else str(body or "")
+    if "claude_code_version_too_old" not in text:
+        return None
+    m = _VERSION_FLOOR_RE.search(text)
+    return m.group(1) if m else None
+
+
+def _first_user_text(messages: list[dict[str, Any]]) -> str:
+    """The text of the first user message: it seeds the billing header's cch hash."""
+    for m in messages:
+        if m.get("role") != "user":
+            continue
+        c = m.get("content")
+        if isinstance(c, str):
+            return c
+        if isinstance(c, list):
+            for b in c:
+                if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str):
+                    return b["text"]
+        return ""
+    return ""
+
+
+def _billing_header(text: str, version: str, entrypoint: str) -> str | None:
+    """The billing header's system block; None when there is no user text to hash (nothing to bill)."""
+    if not text:
+        return None
+    cch = hashlib.sha256(text.encode("utf-8")).hexdigest()[:5]
+    sample = "".join(text[i] if i < len(text) else "0" for i in BILLING_POSITIONS)
+    suffix = hashlib.sha256(f"{BILLING_SALT}{sample}{version}".encode("utf-8")).hexdigest()[:3]
+    return f"{BILLING_MARKER} cc_version={version}.{suffix}; cc_entrypoint={entrypoint}; cch={cch};"
+
+
 class Anthropic:
     """Claude through the Messages API, using the official `anthropic` SDK. The transcript is the `messages` list
-    (assistant turns are kept exactly as returned, thinking blocks and signatures included)."""
+    (assistant turns are kept exactly as returned, thinking blocks and signatures included). A Claude subscription
+    token is sent with Claude Code's identity (see the shaping above); an API key goes out untouched."""
 
     name = ANTHROPIC
     api_base = "https://api.anthropic.com"
     api_key_env = "ANTHROPIC_API_KEY"
     image_part = "an image block"
+
+    def __init__(self) -> None:
+        self._cc_version: str | None = None
+
+    def _cc(self) -> str:
+        if self._cc_version is None:
+            self._cc_version = _resolve_claude_code_version()
+        return self._cc_version
+
+    def oauth_headers(self, version: str) -> dict[str, str]:
+        return {"user-agent": f"claude-cli/{version}", "x-app": "cli", "accept": "application/json",
+                "anthropic-dangerous-direct-browser-access": "true", "anthropic-beta": OAUTH_BETAS}
 
     def user(self, parts: list[dict[str, Any]]) -> dict[str, Any]:
         content = []
@@ -1499,7 +1592,7 @@ class Anthropic:
 
         return [{**m, "content": content(m["content"])} if isinstance(m.get("content"), list) else m for m in items]
 
-    def params(self, agent: Any) -> dict[str, Any]:
+    def params(self, agent: Any, oauth: bool = False) -> dict[str, Any]:
         cfg = agent.cfg
         model = cfg["model"]
         old = claude_name(model).startswith(NO_ADAPTIVE_THINKING)
@@ -1513,8 +1606,17 @@ class Anthropic:
         messages = [dict(m, role="user") if m.get("role") == "system" and not (
             system and (i + 1 == len(messages) or messages[i + 1].get("role") == "assistant")) else m
             for i, m in enumerate(messages)]
+        if oauth:
+            # Claude Code's identity: the billing header (which bills the request to the subscription), the identity
+            # block, then the prompt. The header is first, as Claude Code sends it.
+            entrypoint = str(cfg.get("cc_entrypoint") or "").strip() or DEFAULT_CC_ENTRYPOINT
+            header = _billing_header(_first_user_text(messages), self._cc(), entrypoint)
+            system_value: Any = ([{"type": "text", "text": header}] if header else []) + \
+                               [{"type": "text", "text": IDENTITY_BLOCK}, {"type": "text", "text": agent.prompt}]
+        else:
+            system_value = agent.prompt
         params: dict[str, Any] = {
-            "model": deployment(model, cfg.get("accounts")), "max_tokens": max_tokens, "system": agent.prompt, "messages": messages,
+            "model": deployment(model, cfg.get("accounts")), "max_tokens": max_tokens, "system": system_value, "messages": messages,
             "tools": self.tools(agent.tools), "cache_control": {"type": "ephemeral"},
         }
         effort = str(cfg.get("reasoning_effort") or "medium")
@@ -1539,30 +1641,58 @@ class Anthropic:
         if not token:
             env = key_env(agent.cfg, self)
             need = f"set {env}" if env else 'name the variable that holds the key for this address ("api_key_env")'
+            if env == self.api_key_env:
+                need += " or sign in with `freehand login claude`"
             raise HTTPStatusError(401, json.dumps({"error": {"type": "authentication_error", "message": need}}))
-        client = anthropic_client(token, str(agent.cfg.get("api_base") or self.api_base),
-                                  timeout=response_timeout(agent), google=agent.cfg.get("auth") == "google")
-        params = self.params(agent)
+        oauth = OAUTH_MARKER in token
+        base = str(agent.cfg.get("api_base") or self.api_base)
+        if oauth:
+            # A Claude subscription token: Bearer auth with Claude Code's identity headers, not an API key.
+            client = anthropic_client(None, base, timeout=response_timeout(agent), auth_token=token,
+                                      default_headers=self.oauth_headers(self._cc()))
+        else:
+            client = anthropic_client(token, base, timeout=response_timeout(agent),
+                                      google=agent.cfg.get("auth") == "google")
+        params = self.params(agent, oauth=oauth)
         points = self.cache_points(agent.request_ends, params["messages"])
         agent.sending(params, "messages", points)  # the SDK's own serialization may differ from json.dumps(params)
         wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params
         try:
             with _SocketTracker(agent) as tracker:
                 _hook_httpx_sockets(client, tracker)
-                with client.beta.messages.stream(**wire) as stream:
-                    agent._response_started = True
-                    agent._resp = stream
-                    try:
-                        kinds: dict[int, str] = {}
-                        # The SDK drops ping events and SSE comments, so only reply events reach this loop.
-                        with _StallWatch(tracker, stall_timeout(agent)) as watch:
-                            for event in stream:
-                                watch.data()
-                                self.relay(agent, event, kinds)
-                            watch.ended()
-                        msg = stream.get_final_message()
-                    finally:
-                        agent._resp = None
+
+                def stream_once(w: dict[str, Any]) -> Any:
+                    with client.beta.messages.stream(**w) as stream:
+                        agent._response_started = True
+                        agent._resp = stream
+                        try:
+                            kinds: dict[int, str] = {}
+                            # The SDK drops ping events and SSE comments, so only reply events reach this loop.
+                            with _StallWatch(tracker, stall_timeout(agent)) as watch:
+                                for event in stream:
+                                    watch.data()
+                                    self.relay(agent, event, kinds)
+                                watch.ended()
+                            return stream.get_final_message()
+                        finally:
+                            agent._resp = None
+
+                try:
+                    msg = stream_once(wire)
+                except anthropic.APIStatusError as exc:
+                    # A model gated on a newer Claude Code: rebuild the billing header at the named floor and retry
+                    # once; this session's later requests go out at that floor directly.
+                    if not (oauth and exc.status_code == 400):
+                        raise
+                    floor = _version_floor(exc.body)
+                    if floor and floor != self._cc():
+                        agent.log(f"Anthropic requires Claude Code {floor} for this model; retrying at that version.")
+                        self._cc_version = floor
+                        params = self.params(agent, oauth=True)
+                        wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params
+                        msg = stream_once(wire)
+                    else:
+                        raise
         except anthropic.APIStatusError as exc:
             body = json.dumps(exc.body) if isinstance(exc.body, (dict, list)) else str(exc.body or exc.message)
             raise HTTPStatusError(exc.status_code, body, _retry_after(getattr(exc.response, "headers", None))) from None

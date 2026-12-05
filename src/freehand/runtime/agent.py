@@ -52,6 +52,7 @@ except ImportError:
 
 try:                                   # imported as freehand.runtime.agent
     from . import auth as _auth
+    from . import claude_auth as _claude_auth
     from . import providers as _providers
     from . import compaction as _compaction
     from . import progress as _progress
@@ -60,6 +61,7 @@ try:                                   # imported as freehand.runtime.agent
 except ImportError:                    # run as a script (container mode): its own directory holds the siblings
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import auth as _auth  # noqa: E402
+    import claude_auth as _claude_auth  # noqa: E402
     import providers as _providers  # noqa: E402
     import compaction as _compaction  # noqa: E402
     import progress as _progress  # noqa: E402
@@ -230,8 +232,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "api_base": "OpenAI-compatible Responses API base URL including the version; POST {api_base}/responses",
         "provider": "openai-responses | anthropic | openai-chat: the API, and the native format of transcript.json",
         "api_key_env": "environment variable holding the API key; unset = no key (e.g. behind a proxy)",
-        "auth": "auto | chatgpt | api_key | google | none: auto uses the ChatGPT sign-in (`freehand login`) when there "
-                "is one, otherwise the API key from api_key_env, otherwise no Authorization header; google sends an "
+        "auth": "auto | chatgpt | claude | api_key | google | none: auto uses the ChatGPT sign-in (`freehand login`) when "
+                "there is one, then the Claude subscription (`freehand login claude`) for the Anthropic provider, "
+                "otherwise the API key from api_key_env, otherwise no Authorization header; google sends an "
                 "access token from the Google Cloud sign-in (Vertex AI)",
         "stream": "stream responses as server-sent events; always on with a ChatGPT sign-in, which requires it",
         "prompt_cache_key": "send the session ID as prompt_cache_key and as the session_id header, so the provider routes "
@@ -701,6 +704,24 @@ def plan_signs(cfg: dict[str, Any]) -> bool:
     return _auth.Store().has_login()
 
 
+def claude_signs(cfg: dict[str, Any]) -> bool:
+    """Whether the Claude subscription signs this config's calls. Only Anthropic's own address gets it, and not
+    when the config names a key of its own (`--api-key-env`): a gateway or a local server set as api_base must never
+    be sent the person's Claude token. auth "claude" asks for it outright."""
+    if str(cfg.get("provider") or _providers.RESPONSES) != _providers.ANTHROPIC:
+        return False
+    mode = str(cfg.get("auth") or "auto")
+    if mode != "auto":
+        return mode == "claude"
+    default = _providers.get(_providers.ANTHROPIC)
+    if str(cfg.get("api_base") or default.api_base).rstrip("/") != default.api_base.rstrip("/"):
+        return False
+    env = cfg.get("api_key_env")
+    if env and env != default.api_key_env and _providers.api_key(str(env)):
+        return False
+    return _auth.Store().has_claude_login()
+
+
 class Agent:
     # Session metadata can retain an older version after an upgrade.
     user_agent = f"freehand/{VERSION}"
@@ -1096,7 +1117,7 @@ class Agent:
 
     # ---- model ------------------------------------------------------------------------------------------------------ #
     def credentials(self, force_refresh: bool = False) -> tuple[str | None, str]:
-        """The secret for the next call and which credential it is: "chatgpt", "google", "api_key" or "none"."""
+        """The secret for the next call and which credential it is: "chatgpt", "claude", "google", "api_key" or "none"."""
         if self.provider.name == _providers.COPILOT:
             return None, "copilot"
         mode = str(self.cfg.get("auth") or "auto")
@@ -1104,6 +1125,8 @@ class Agent:
             return _auth.google_token(force_refresh), "google"
         if plan_signs(self.cfg):
             return _auth.Store().access_token(force_refresh), "chatgpt"
+        if claude_signs(self.cfg):
+            return _claude_auth.access_token(_auth.Store(), force_refresh), "claude"
         if mode in ("auto", "api_key"):
             key = _providers.api_key(_providers.key_env(self.cfg, self.provider))
             if key:

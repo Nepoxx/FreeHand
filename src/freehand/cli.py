@@ -15,7 +15,7 @@ from typing import Any
 
 from freehand import __version__
 from freehand.runtime import agent as runtime
-from freehand.runtime import auth, providers
+from freehand.runtime import auth, claude_auth, providers
 
 PROMPT = Path(__file__).resolve().parent / "prompt.md"
 DIST = "freehand-ai"                 # the distribution name; the command and the package are called freehand
@@ -262,7 +262,34 @@ def login_copilot(args: argparse.Namespace) -> int:
     return 0
 
 
+def login_claude(args: argparse.Namespace) -> int:
+    store = auth.Store()
+    hint = remote_sign_in(args.port)
+    if hint:
+        print(hint, file=sys.stderr)
+    try:
+        acct, first = claude_auth.login(store, new_account=args.new_account, port=args.port,
+                                        open_browser=(lambda url: None) if args.no_browser or hint else None)
+    except auth.AuthError as exc:
+        print(f"Sign-in failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Signed in with Claude as {acct.get('email') or acct['subject']}.")
+    if first:
+        print("\nYou're using your Claude subscription\n"
+              "Freehand's requests count toward your Claude plan usage. You can check your usage at "
+              f"{claude_auth.USAGE_URL}\n")
+    print(claude_auth.plan_line())
+    if args.default:
+        from freehand import session
+        session.set_default_provider(providers.ANTHROPIC)
+    else:
+        print("Use `freehand --provider anthropic`, or sign in with --default for new sessions.")
+    return 0
+
+
 def cmd_login(args: argparse.Namespace) -> int:
+    if args.service == "claude" and not args.key_env:
+        return login_claude(args)
     if args.service == "copilot" and not args.key_env:
         return login_copilot(args)
     if args.service in GOOGLE_SERVICES and not args.key_env:
@@ -297,6 +324,14 @@ def cmd_login(args: argparse.Namespace) -> int:
 
 
 def cmd_logout(args: argparse.Namespace) -> int:
+    if args.service == "claude" and not args.key_env:
+        store = auth.Store()
+        if claude_auth.logout(store):
+            print("Signed out; the tokens were removed. There is no revocation endpoint, so discard the "
+                  "freehand-home volume if it ever leaves your control.")
+        else:
+            print("Not signed in with Claude.")
+        return 0
     if args.service == "copilot" and not args.key_env:
         from freehand.runtime import copilot
         try:
@@ -344,6 +379,14 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"Access token: {'valid for %d min' % (left // 60) if left > 0 else 'expired'} (refreshed automatically)")
     else:
         print("Not signed in with ChatGPT (`freehand login`).")
+    ca = store.active_anthropic()
+    if ca and ca.get("refresh_token"):
+        print(f"Signed in with Claude as {ca.get('email') or ca['subject']}")
+        print(claude_auth.plan_line())
+        left = float(ca.get("expires_at") or 0) - time.time()
+        print(f"Access token: {'valid for %d min' % (left // 60) if left > 0 else 'expired'} (refreshed automatically)")
+    else:
+        print("Not signed in with Claude (`freehand login claude`).")
     saved = store.api_keys()
     names = sorted({v[2] for v in KEY_SERVICES.values()} | set(saved))
     found = [(n, "environment" if os.environ.get(n) else "saved") for n in names if os.environ.get(n) or n in saved]
@@ -1226,12 +1269,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--api-base", help="API base URL, e.g. https://openrouter.ai/api/v1 for --provider openai-chat")
     parser.add_argument("--api-key-env", help="environment variable that holds the API key")
     sub = parser.add_subparsers(dest="command")
-    p = sub.add_parser("login", help="Continue with ChatGPT (your ChatGPT plan), or save an API key: "
-                                     "`login openai`, `login anthropic`, or sign in with `login copilot`")
-    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "copilot", *KEY_SERVICES,
+    p = sub.add_parser("login", help="Continue with ChatGPT (your ChatGPT plan) or Claude (your Claude subscription), "
+                                     "save an API key (`login openai`, `login anthropic`), or sign in with "
+                                     "`login copilot`")
+    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "claude", "copilot", *KEY_SERVICES,
                                                                      *GOOGLE_SERVICES],
-                   help="chatgpt (the default) signs in through the browser; openai and anthropic ask for an API key; "
-                        "vertex and vertex-claude use the Google Cloud sign-in")
+                   help="chatgpt (the default) and claude sign in through the browser; openai and anthropic ask for "
+                        "an API key; vertex and vertex-claude use the Google Cloud sign-in")
     p.add_argument("--key-env", metavar="NAME", help="save a key under this variable's name instead, for a gateway "
                    'or another service that config.json names with "api_key_env"')
     p.add_argument("--default", action="store_true", help="make this the provider of new sessions")
@@ -1245,8 +1289,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--allow-plaintext", action="store_true", help="copilot: agree, without being asked, that the "
                    "GitHub sign-in is kept in a file under Freehand's home instead of the system keychain")
     p.set_defaults(func=cmd_login)
-    p = sub.add_parser("logout", help="revoke and remove the ChatGPT sign-in, or remove a saved API key")
-    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "copilot", *KEY_SERVICES])
+    p = sub.add_parser("logout", help="revoke and remove the ChatGPT or Claude sign-in, or remove a saved API key")
+    p.add_argument("service", nargs="?", default="chatgpt", choices=["chatgpt", "claude", "copilot", *KEY_SERVICES])
     p.add_argument("--key-env", metavar="NAME", help="remove the key saved under this variable's name")
     p.set_defaults(func=cmd_logout)
     sub.add_parser("status", help="show the sign-in and which API keys are there").set_defaults(func=cmd_status)
