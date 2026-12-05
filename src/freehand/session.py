@@ -404,15 +404,20 @@ def credentials_problem(cfg: dict[str, Any]) -> str | None:
         return None
     if name == providers.RESPONSES and mode in ("auto", "chatgpt") and auth.Store().has_login():
         return None                         # (only OpenAI's own address gets the sign-in: agent.plan_signs)
+    if name == providers.ANTHROPIC and mode in ("auto", "claude") and auth.Store().has_claude_login():
+        return None                         # (only Anthropic's own address gets the sign-in: agent.claude_signs)
     if mode in ("auto", "api_key") and providers.api_key(env):
         return None
     if name == providers.ANTHROPIC:
-        return (f"No Anthropic API key. Save one with `freehand login anthropic`, or set {env}.\n"
-                "(Claude subscriptions cannot be used; Claude models need an API key.)")
+        if mode == "claude":
+            return "Not signed in with Claude. Run `freehand login claude`."
+        return (f"No Anthropic API key, and no Claude sign-in. Save a key with `freehand login anthropic`, sign in "
+                f"with `freehand login claude` (your Claude subscription), or set {env}.")
     if mode == "chatgpt":
         return "Not signed in with ChatGPT. Run `freehand login`."
     return ("Not signed in. One of these sets Freehand up:\n"
             "  freehand login             sign in with ChatGPT (uses your Plus or Pro plan)\n"
+            "  freehand login claude      sign in with Claude (uses your Pro or Max subscription)\n"
             f"  freehand login openai      save an OpenAI API key (or set {env})\n"
             "  freehand login anthropic   save an Anthropic API key and use Claude models")
 

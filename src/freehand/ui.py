@@ -72,7 +72,7 @@ COMMAND_GROUPS = [
         "/usage": "this session's tokens and cost (and your ChatGPT plan's page)",
     }),
     ("Setup", {
-        "/login": "sign in with ChatGPT, or save an OpenAI or Anthropic API key",
+        "/login": "sign in with ChatGPT or Claude, or save an OpenAI or Anthropic API key",
         "/logout": "remove the ChatGPT sign-in or a saved API key",
         "/mcp": "your MCP servers and their tools",
         "/skills": "the skills a new session here is told about",
@@ -1326,6 +1326,7 @@ class Interactive:
         self.snap_lock = threading.Lock()                 # one git at a time in the snapshot repository
         self._last_snap: threading.Event | None = None    # latest background snapshot, awaited by undo/rewind/diff
         self.asking: str | None = None                    # the question on screen in place of the input, by its title
+        self._claude_paste = None                   # a pending `freehand login claude` waiting for a pasted redirect
         self.open(session_dir)
         self.setup_due = session.credentials_problem(self.agent.cfg) is not None   # the sign-in is offered once
         # `freehand "task"`: sent at once, or waiting in the input while the person signs in first
@@ -1779,6 +1780,11 @@ class Interactive:
         return text, images, labels, problems
 
     def handle(self, text: str) -> str | None:
+        if self._claude_paste is not None and "code=" in text and "state=" in text:
+            # the browser's redirect, pasted back: it ends the pending Claude sign-in, not a message to the model
+            self._claude_paste.feed(text.strip())
+            self.say("Sign-in address received; finishing up…", "dim")
+            return None
         stripped = text.strip()
         literal = bool(text[:1].isspace())
         if not literal and stripped.startswith("!"):
@@ -2617,7 +2623,8 @@ class Interactive:
                 ("Paste an OpenAI API key", "kept in auth.json, never shown"),
                 ("Paste an Anthropic API key", "for Claude models; kept the same way"),
                 ("Another service: OpenRouter, DeepSeek, Gemini…", "paste its API key; or a gateway or local server"),
-                ("Continue with GitHub Copilot", "your Copilot subscription; requires the optional official SDK")]
+                ("Continue with GitHub Copilot", "your Copilot subscription; requires the optional official SDK"),
+                ("Continue with Claude", "your Pro or Max subscription; opens the browser")]
         pick = self.select("Set up Freehand" if missing else "Sign in", rows, filterable=False,
                            subtitle=("Nothing to sign requests with yet. " if missing else "")
                            + "Pick how the model is reached; /login brings this list back.")
@@ -2651,6 +2658,8 @@ class Interactive:
                 cli.login_copilot(argparse.Namespace(no_browser=False, default=True, allow_plaintext=True))
             else:
                 self.say("Copilot sign-in cancelled; nothing was saved.", "dim")
+        elif pick == 5:
+            self.login_claude()
         elif pick == 0:
             self.login_chatgpt()
         elif pick in (1, 2):
@@ -2729,6 +2738,43 @@ class Interactive:
         self.say(f"New sessions use {label} in the project {places['project']}{gone}.", "ok")
         if problem:
             self.say(problem, "dim")
+
+    def login_claude(self) -> None:
+        store = auth.Store()
+        hint = cli.remote_sign_in()
+
+        def notify(text: str) -> None:
+            words, _, url = text.partition("\n")
+            self.say(words)
+            if url:
+                self.c.print(Text(url, style="accent"), overflow="fold", crop=False)
+                if self.prompt is not None:
+                    tui.copy_to_clipboard(url, self.prompt.app.output)
+                    self.say("The link is on the clipboard too.", "dim")
+            if hint:
+                self.say(hint, "warn")
+            self.say("If the browser cannot reach this machine, paste the full redirected address here to finish.",
+                     "dim")
+
+        sink: list = []
+        try:
+            done, got = self.wait("Waiting for the sign-in in your browser",
+                                  lambda: claude_auth.login(store, notify=notify,
+                                                            open_browser=(lambda url: None) if hint else None,
+                                                            paste_sink=sink))
+        except auth.AuthError as exc:
+            self.say(f"Sign-in failed: {exc}", "err")
+            return
+        finally:
+            self._claude_paste = None
+        if not done:
+            self.say("Stopped waiting for the sign-in; nothing was changed.", "dim")
+            return
+        acct, first = got
+        self.say(f"Signed in with Claude as {acct.get('email') or acct['subject']}.", "ok")
+        if first:
+            self.say("You're using your Claude subscription — Freehand's requests count toward your Claude plan "
+                     f"usage. Manage usage: {claude_auth.USAGE_URL}", "bold")
 
     def login_key(self, service: str, default: bool = False) -> None:
         """Ask for an API key without showing it and save it in auth.json: it goes from the masked field to the
