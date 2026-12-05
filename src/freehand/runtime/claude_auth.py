@@ -38,7 +38,9 @@ TOKEN_URL = AUTH_BASE + "/v1/oauth/token"
 API_BASE = "https://api.anthropic.com"
 SCOPE = "user:inference user:profile"
 CALLBACK_PATH = "/oauth/callback"
-DEFAULT_PORT = 1456
+# The redirect URI is registered with Claude Code's OAuth client, so the port is fixed (the one Claude Code
+# itself uses) and the host is localhost: a different address fails with "not supported by client".
+DEFAULT_PORT = 8427
 USAGE_URL = "https://claude.ai/settings/usage"
 REFRESH_MARGIN_S = 300           # refresh this close to expiry so no request starts with a token about to lapse
 # Refresh errors after which the token set is unusable: clear it and sign in again.
@@ -98,17 +100,16 @@ class _Callback:
 
         try:
             self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-        except OSError:
-            if port == 0:
-                raise
-            self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)   # only the port may vary
+        except OSError as exc:
+            raise _auth.AuthError(f"port {port} is in use on this machine; the sign-in needs it (it is the one "
+                                  f"registered with Claude's OAuth client)") from exc
         self.server.daemon_threads = True
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     @property
     def redirect_uri(self) -> str:
-        return f"http://127.0.0.1:{self.port}{CALLBACK_PATH}"   # 127.0.0.1, never localhost
+        return f"http://localhost:{self.port}{CALLBACK_PATH}"   # exactly as registered with the client
 
     def close(self) -> None:
         self.server.shutdown()
@@ -164,15 +165,16 @@ def _me(token: str, timeout: float = 30) -> dict[str, Any]:
         return {}
 
 
-def login(store: _auth.Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
+def login(store: _auth.Store, *, new_account: bool = False,
           open_browser: Callable[[str], Any] | None = None, notify: Callable[[str], Any] = print,
           timeout: float = 600, paste: "_Paste | None" = None) -> tuple[dict[str, Any], bool]:
     """Run the browser sign-in. Returns (account record, first_sign_in). *paste* is the sign-in's paste handle
-    (a UI that keeps its own input active creates one and feeds a pasted redirect into it)."""
+    (a UI that keeps its own input active creates one and feeds a pasted redirect into it). The callback port is
+    fixed (DEFAULT_PORT): it is part of the redirect URI registered with the client."""
     existing = None if new_account else store.active_anthropic()
     verifier = b64url(secrets.token_bytes(32))
     state = secrets.token_urlsafe(32)
-    cb = _Callback(state, port)
+    cb = _Callback(state, DEFAULT_PORT)
     paste = paste if paste is not None else _Paste()
     try:
         params = {"client_id": CLIENT_ID, "response_type": "code", "redirect_uri": cb.redirect_uri,
