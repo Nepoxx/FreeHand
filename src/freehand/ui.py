@@ -1329,6 +1329,7 @@ class Interactive:
         self.status_cmd = hooks.StatusLineCommand(self.status_payload, cwd, on_update=self.refresh,
                                                    idle=lambda: not self.busy)
         self._claude_paste = None                   # a pending `freehand login claude` waiting for a pasted redirect
+        self._claude_done = False                 # a background Claude sign-in finished: adopt its credential
         self.open(session_dir)
         self.setup_due = session.credentials_problem(self.agent.cfg) is not None   # the sign-in is offered once
         # `freehand "task"`: sent at once, or waiting in the input while the person signs in first
@@ -1743,6 +1744,9 @@ class Interactive:
                     self.setup_due = False
                     self.login()
                     continue
+                if self._claude_done:                   # the background Claude sign-in finished: adopt it
+                    self._claude_done = False
+                    self.adopt_credentials()
                 prefill, self.prefill = self.prefill, ""
                 try:
                     self.prompt.skills = []
@@ -1811,11 +1815,17 @@ class Interactive:
         return text, images, labels, problems
 
     def handle(self, text: str) -> str | None:
-        if self._claude_paste is not None and "code=" in text and "state=" in text:
-            # the browser's redirect, pasted back: it ends the pending Claude sign-in, not a message to the model
-            self._claude_paste.feed(text.strip())
-            self.say("Sign-in address received; finishing up…", "dim")
-            return None
+        if self._claude_paste is not None:
+            stripped0 = text.strip()
+            if "code=" in stripped0 and "state=" in stripped0:
+                # the browser's redirect, pasted back: it ends the pending Claude sign-in, not a message to the model
+                self._claude_paste.feed(stripped0)
+                self.say("Sign-in address received; finishing up…", "dim")
+                return None
+            if stripped0.lower() == "cancel":
+                self._claude_paste.cancelled = True
+                self.say("Cancelling the sign-in…", "dim")
+                return None
         stripped = text.strip()
         literal = bool(text[:1].isspace())
         if not literal and stripped.startswith("!"):
@@ -2702,6 +2712,7 @@ class Interactive:
                 self.say("Copilot sign-in cancelled; nothing was saved.", "dim")
         elif pick == 5:
             self.login_claude()
+            return not missing
         elif pick == 0:
             self.login_chatgpt()
         elif pick in (1, 2):
@@ -2782,8 +2793,12 @@ class Interactive:
             self.say(problem, "dim")
 
     def login_claude(self) -> None:
+        """The sign-in runs in the background while the input stays live: the browser's redirect cannot reach a
+        container, so the person pastes the redirected address (or types `cancel`) into the prompt."""
         store = auth.Store()
         hint = cli.remote_sign_in()
+        paste = claude_auth._Paste(use_stdin=False)
+        self._claude_paste = paste
 
         def notify(text: str) -> None:
             words, _, url = text.partition("\n")
@@ -2795,28 +2810,26 @@ class Interactive:
                     self.say("The link is on the clipboard too.", "dim")
             if hint:
                 self.say(hint, "warn")
-            self.say("If the browser cannot reach this machine, paste the full redirected address here to finish.",
-                     "dim")
+            self.say("Sign in there. When the browser shows a connection error, copy the address it tried to open "
+                     "(localhost:1456/oauth/callback?code=...) and paste it here — or type `cancel`.", "dim")
 
-        sink: list = []
-        try:
-            done, got = self.wait("Waiting for the sign-in in your browser",
-                                  lambda: claude_auth.login(store, notify=notify,
-                                                            open_browser=(lambda url: None) if hint else None,
-                                                            paste_sink=sink))
-        except auth.AuthError as exc:
-            self.say(f"Sign-in failed: {exc}", "err")
-            return
-        finally:
-            self._claude_paste = None
-        if not done:
-            self.say("Stopped waiting for the sign-in; nothing was changed.", "dim")
-            return
-        acct, first = got
-        self.say(f"Signed in with Claude as {acct.get('email') or acct['subject']}.", "ok")
-        if first:
-            self.say("You're using your Claude subscription — Freehand's requests count toward your Claude plan "
-                     f"usage. Manage usage: {claude_auth.USAGE_URL}", "bold")
+        def finish() -> None:
+            try:
+                acct, first = claude_auth.login(store, notify=notify,
+                                                open_browser=(lambda url: None) if hint else None,
+                                                paste=paste)
+            except auth.AuthError as exc:
+                self.say(f"Sign-in failed: {exc}", "err")
+            else:
+                self.say(f"Signed in with Claude as {acct.get('email') or acct['subject']}.", "ok")
+                if first:
+                    self.say("You're using your Claude subscription — Freehand's requests count toward your Claude "
+                             f"plan usage. Manage usage: {claude_auth.USAGE_URL}", "bold")
+            finally:
+                self._claude_paste = None
+                self._claude_done = True
+
+        threading.Thread(target=finish, daemon=True).start()
 
     def login_key(self, service: str, default: bool = False) -> None:
         """Ask for an API key without showing it and save it in auth.json: it goes from the masked field to the

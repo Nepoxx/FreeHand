@@ -120,9 +120,10 @@ class _Paste:
     the redirect lands on a dead localhost and the address bar shows the full URL; pasting it here ends the
     sign-in the same way the loopback callback would."""
 
-    def __init__(self) -> None:
+    def __init__(self, use_stdin: bool | None = None) -> None:
         self.text: str | None = None
-        self.active = bool(sys.stdin.isatty())
+        self.cancelled = False
+        self.active = bool(sys.stdin.isatty()) if use_stdin is None else use_stdin
         if self.active:
             threading.Thread(target=self._read, daemon=True).start()
 
@@ -165,16 +166,14 @@ def _me(token: str, timeout: float = 30) -> dict[str, Any]:
 
 def login(store: _auth.Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
           open_browser: Callable[[str], Any] | None = None, notify: Callable[[str], Any] = print,
-          timeout: float = 600, paste_sink: list | None = None) -> tuple[dict[str, Any], bool]:
-    """Run the browser sign-in. Returns (account record, first_sign_in). *paste*, when a list, receives the
-    sign-in's paste handle, so a UI can feed a pasted redirect into it."""
+          timeout: float = 600, paste: "_Paste | None" = None) -> tuple[dict[str, Any], bool]:
+    """Run the browser sign-in. Returns (account record, first_sign_in). *paste* is the sign-in's paste handle
+    (a UI that keeps its own input active creates one and feeds a pasted redirect into it)."""
     existing = None if new_account else store.active_anthropic()
     verifier = b64url(secrets.token_bytes(32))
     state = secrets.token_urlsafe(32)
     cb = _Callback(state, port)
-    paste = _Paste()
-    if paste_sink is not None:
-        paste_sink.append(paste)
+    paste = paste if paste is not None else _Paste()
     try:
         params = {"client_id": CLIENT_ID, "response_type": "code", "redirect_uri": cb.redirect_uri,
                   "scope": SCOPE, "state": state,
@@ -191,6 +190,8 @@ def login(store: _auth.Store, *, new_account: bool = False, port: int = DEFAULT_
                    "copy that full address from the browser's address bar and paste it here.")
         deadline = time.time() + timeout
         while not cb.done.is_set():
+            if paste.cancelled:
+                raise _auth.AuthError("sign-in cancelled")
             if time.time() > deadline:
                 raise _auth.AuthError("timed out waiting for the browser sign-in")
             if paste.text:
