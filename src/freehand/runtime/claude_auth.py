@@ -132,6 +132,11 @@ class _Paste:
         if line:
             self.text = line.strip()
 
+    def feed(self, text: str) -> None:
+        """A redirect typed or pasted somewhere else (the in-session UI) ends the sign-in the same way."""
+        if self.text is None:
+            self.text = text
+
     def take(self) -> dict[str, str] | None:
         """The pasted redirect's query, or None. A paste without a code is an error, not a miss."""
         if not self.text:
@@ -158,13 +163,16 @@ def _me(token: str, timeout: float = 30) -> dict[str, Any]:
 
 def login(store: _auth.Store, *, new_account: bool = False, port: int = DEFAULT_PORT,
           open_browser: Callable[[str], Any] | None = None, notify: Callable[[str], Any] = print,
-          timeout: float = 600) -> tuple[dict[str, Any], bool]:
-    """Run the browser sign-in. Returns (account record, first_sign_in)."""
+          timeout: float = 600, paste_sink: list | None = None) -> tuple[dict[str, Any], bool]:
+    """Run the browser sign-in. Returns (account record, first_sign_in). *paste*, when a list, receives the
+    sign-in's paste handle, so a UI can feed a pasted redirect into it."""
     existing = None if new_account else store.active_anthropic()
     verifier = b64url(secrets.token_bytes(32))
     state = secrets.token_urlsafe(32)
     cb = _Callback(state, port)
     paste = _Paste()
+    if paste_sink is not None:
+        paste_sink.append(paste)
     try:
         params = {"client_id": CLIENT_ID, "response_type": "code", "redirect_uri": cb.redirect_uri,
                   "scope": SCOPE, "state": state,
