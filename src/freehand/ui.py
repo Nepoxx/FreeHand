@@ -1786,7 +1786,7 @@ class Interactive:
     def handle(self, text: str) -> str | None:
         if self._claude_paste is not None:
             stripped0 = text.strip()
-            if "code=" in stripped0 or re.fullmatch(r"[A-Za-z0-9_-]{8,}", stripped0):
+            if "code=" in stripped0 or re.fullmatch(r"[A-Za-z0-9._-]{4,}", stripped0):
                 # the sign-in code (or the address the browser landed on): it ends the pending Claude sign-in,
                 # not a message to the model
                 self._claude_paste.feed(stripped0)
@@ -1796,6 +1796,11 @@ class Interactive:
                 self._claude_paste.cancelled = True
                 self.say("Cancelling the sign-in…", "dim")
                 return None
+            # a sign-in is pending: nothing else goes to the model while it is
+            self.say("A Claude sign-in is pending — paste the code the page shows (or type `cancel`); this "
+                     "message stays in the input.", "warn")
+            self.prefill = text
+            return None
         stripped = text.strip()
         literal = bool(text[:1].isspace())
         if not literal and stripped.startswith("!"):
