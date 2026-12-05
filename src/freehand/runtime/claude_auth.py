@@ -31,7 +31,9 @@ except ImportError:                    # run as a script (container mode)
 
 CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"     # Claude Code's public OAuth client
 AUTH_BASE = "https://console.anthropic.com"
-AUTHORIZE_URL = AUTH_BASE + "/v1/oauth/authorize"
+# The authorize page moved to platform.claude.com (console.anthropic.com now 404s it); the token endpoint
+# stayed on the console's API.
+AUTHORIZE_URL = "https://platform.claude.com/oauth/authorize"
 TOKEN_URL = AUTH_BASE + "/v1/oauth/token"
 API_BASE = "https://api.anthropic.com"
 SCOPE = "user:inference user:profile"
