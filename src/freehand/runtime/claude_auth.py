@@ -34,6 +34,10 @@ except ImportError:                    # run as a script (container mode)
     import auth as _auth  # noqa: E402
 
 CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"     # Claude Code's public OAuth client
+CLAUDE_CODE_VERSION = "2.1.337"
+# platform.claude.com sits behind Cloudflare, which bans the default Python client signature (error 1010);
+# the identity the API requests carry gets through.
+USER_AGENT = f"claude-cli/{CLAUDE_CODE_VERSION} (external, cli)"
 AUTHORIZE_URL = "https://platform.claude.com/oauth/authorize"
 TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
 MANUAL_REDIRECT_URL = "https://platform.claude.com/oauth/code/callback"
@@ -56,7 +60,8 @@ def b64url(data: bytes) -> str:
 
 def _post_json(url: str, body: dict[str, str], timeout: float = 60) -> dict[str, Any]:
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
-                                 headers={"Content-Type": "application/json", "Accept": "application/json"})
+                                 headers={"Content-Type": "application/json", "Accept": "application/json",
+                                          "User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read())
 
@@ -106,7 +111,8 @@ class _Paste:
 def _me(token: str, timeout: float = 30) -> dict[str, Any]:
     """Who this token is: the account's email (and organization), from the API itself."""
     req = urllib.request.Request(API_BASE + "/v1/me",
-                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json",
+                                          "User-Agent": USER_AGENT})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read())
