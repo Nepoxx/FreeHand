@@ -1243,7 +1243,7 @@ BILLING_MARKER = "x-anthropic-billing-header:"
 BILLING_SALT = "59cf53e54c78"
 BILLING_POSITIONS = (4, 7, 20)
 DEFAULT_CC_ENTRYPOINT = "sdk-cli"          # the label Claude Code sends from print mode
-CLAUDE_CODE_VERSION = "2.1.323"            # the version the billing header reports; a floor, raised on rejection
+CLAUDE_CODE_VERSION = "2.1.337"            # the version the billing header reports; a floor, raised on rejection
 CLAUDE_CODE_VERSION_ENV = "FREEHAND_CLAUDE_CODE_VERSION"
 _VERSION_FLOOR_RE = re.compile(r"version (\d+\.\d+\.\d+) or newer is required")
 
