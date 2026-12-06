@@ -12,6 +12,7 @@ All notable changes to Freehand are recorded here. The format follows
 
 ### Fixed
 - Web and desktop timeline jumps now reach the selected message even when images load during the scroll.
+- The Claude sign-in accepts the `code#state` the page shows instead of rejecting the paste and looping.
 
 ## [0.1.6] - 2026-12-19
 
