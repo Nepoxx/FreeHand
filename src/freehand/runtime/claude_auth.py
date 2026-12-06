@@ -38,7 +38,9 @@ CLAUDE_CODE_VERSION = "2.1.337"
 # platform.claude.com sits behind Cloudflare, which bans the default Python client signature (error 1010);
 # the identity the API requests carry gets through.
 USER_AGENT = f"claude-cli/{CLAUDE_CODE_VERSION} (external, cli)"
-AUTHORIZE_URL = "https://platform.claude.com/oauth/authorize"
+# The consumer sign-in page (Claude Pro/Max accounts): it issues the user:inference scope. The
+# platform.claude.com page is the developer-side flow and issues only user:profile.
+AUTHORIZE_URL = "https://claude.ai/oauth/authorize"
 TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
 MANUAL_REDIRECT_URL = "https://platform.claude.com/oauth/code/callback"
 API_BASE = "https://api.anthropic.com"
@@ -236,12 +238,18 @@ def access_token(store: _auth.Store, force_refresh: bool = False, timeout: float
 
 
 def logout(store: _auth.Store) -> bool:
-    """Clear the tokens. There is no documented revocation endpoint, so the tokens are discarded locally;
-    returns whether there was a sign-in to remove."""
+    """Revoke the sign-in server-side (the token endpoint's /revoke) and clear the tokens locally; returns
+    whether there was a sign-in to remove. A revocation failure does not keep the tokens: they are cleared
+    locally either way (the sign-in is unusable from here without them)."""
     data = store.load()
     acct = data["accounts"].get(data.get("active_anthropic")) if data.get("active_anthropic") else None
     if not acct or not acct.get("refresh_token"):
         return False
+    try:
+        _post_json(TOKEN_URL + "/revoke", {"token": acct["refresh_token"], "token_type_hint": "refresh_token",
+                                           "client_id": CLIENT_ID}, timeout=30)
+    except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError):
+        pass
     _auth._clear_tokens(acct)
     store.save(data)
     return True
