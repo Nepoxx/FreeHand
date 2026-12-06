@@ -2820,6 +2820,10 @@ class Interactive:
                 if first:
                     self.say("You're using your Claude subscription — Freehand's requests count toward your Claude "
                              f"plan usage. Manage usage: {claude_auth.USAGE_URL}", "bold")
+                if str(self.agent.cfg.get("provider") or providers.RESPONSES) != providers.ANTHROPIC:
+                    self.say("This session is on another service, so it keeps using it. For Claude: start a new "
+                             "session (`freehand --provider anthropic`), or make Claude the default in a terminal "
+                             "(`freehand login claude --default`).", "dim")
             finally:
                 self._claude_paste = None
                 self._claude_done = True

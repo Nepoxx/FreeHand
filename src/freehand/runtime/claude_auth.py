@@ -109,15 +109,18 @@ class _Paste:
 
 
 def _me(token: str, timeout: float = 30) -> dict[str, Any]:
-    """Who this token is: the account's email (and organization), from the API itself."""
-    req = urllib.request.Request(API_BASE + "/v1/me",
-                                 headers={"Authorization": f"Bearer {token}", "Accept": "application/json",
-                                          "User-Agent": USER_AGENT})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read())
-    except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError):
-        return {}
+    """Who this token is: the account's email (and organization), from the API itself. A transient failure
+    (a rate limit right after the exchange) must not cost the account its email."""
+    for attempt in range(3):
+        req = urllib.request.Request(API_BASE + "/v1/me",
+                                     headers={"Authorization": f"Bearer {token}", "Accept": "application/json",
+                                              "User-Agent": USER_AGENT})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read())
+        except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError):
+            time.sleep(1.0 * (attempt + 1))
+    return {}
 
 
 def login(store: _auth.Store, *, new_account: bool = False,

@@ -266,6 +266,14 @@ def login_copilot(args: argparse.Namespace) -> int:
 
 def login_claude(args: argparse.Namespace) -> int:
     store = auth.Store()
+    if store.has_claude_login() and not args.new_account:
+        acct = store.active_anthropic()
+        print(f"Already signed in with Claude as {acct.get('email') or acct['subject']}.")
+        if args.default:
+            from freehand import session
+            session.set_default_provider(providers.ANTHROPIC)
+            print("New sessions use Claude (the anthropic provider).")
+        return 0
     try:
         acct, first = claude_auth.login(store, new_account=args.new_account,
                                         open_browser=(lambda url: None) if args.no_browser else None)
