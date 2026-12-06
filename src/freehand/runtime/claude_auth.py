@@ -97,7 +97,9 @@ class _Paste:
         elif text.startswith("?"):
             query = text[1:]
         else:
-            return {"code": text}
+            # the page shows "code#state"
+            code, _, state = "".join(text.split()).partition("#")
+            return {"code": code, **({"state": state} if state else {})}
         return {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
 
 
