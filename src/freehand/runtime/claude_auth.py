@@ -229,7 +229,8 @@ def access_token(store: _auth.Store, force_refresh: bool = False, timeout: float
             if code in TERMINAL_REFRESH_ERRORS:
                 _auth._clear_tokens(acct)
                 store.save(data)
-                raise _auth.NeedLogin(f"the Claude sign-in is no longer valid ({code}); run `freehand login claude`") from None
+                raise _auth.NeedLogin(f"the Claude sign-in is no longer valid ({code}); "
+                                      "run `freehand login claude`") from None
             raise _auth.AuthError(f"token refresh failed (HTTP {exc.code}, {code or 'no error code'})") from None
         except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as exc:
             raise _auth.AuthError(f"token refresh failed ({exc.__class__.__name__})") from None
