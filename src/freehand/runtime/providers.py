@@ -1655,7 +1655,8 @@ class Anthropic:
                         agent.log(f"Anthropic requires Claude Code {floor} for this model; retrying at that version.")
                         self._cc_version = floor
                         params = self.params(agent, oauth=True)
-                        wire = {**params, "messages": mark_cache_points(params["messages"], points)} if points else params
+                        wire = ({**params, "messages": mark_cache_points(params["messages"], points)}
+                                if points else params)
                         msg = stream_once(wire)
                     else:
                         raise
